@@ -3,8 +3,9 @@
   const statusEl = document.getElementById("status");
   const originalSvgNode = document.getElementById("stage");
 
-  let rotationSpeedDeg = 180;
-  let amplitudePx = 3;
+  const rotationSpeedDeg = 360;
+  let amplitudePx = 0;
+  let mixedRotationEnabled = true;
   let isRunning = false;
   let elapsedBeforePauseMs = 0;
   let playStartMs = 0;
@@ -28,29 +29,114 @@
     return panelEl;
   }
 
-  function createLabeledNumberInput({ label, id, value, step }) {
+  function createDifficultySlider({ id, min, max, value }) {
     const labelEl = document.createElement("label");
     labelEl.style.display = "inline-flex";
     labelEl.style.alignItems = "center";
     labelEl.style.gap = "6px";
 
     const textEl = document.createElement("span");
-    textEl.textContent = label;
+    textEl.textContent = "Difficulty";
 
     const inputEl = document.createElement("input");
     inputEl.id = id;
-    inputEl.type = "number";
+    inputEl.type = "range";
+    inputEl.min = String(min);
+    inputEl.max = String(max);
+    inputEl.step = "1";
     inputEl.value = String(value);
-    inputEl.step = String(step);
-    inputEl.style.width = "90px";
-    inputEl.style.background = "#111";
-    inputEl.style.color = "#fff";
-    inputEl.style.border = "1px solid #333";
-    inputEl.style.padding = "4px 6px";
-    inputEl.style.borderRadius = "4px";
+    inputEl.style.width = "180px";
 
-    labelEl.append(textEl, inputEl);
+    const valueEl = document.createElement("span");
+    valueEl.style.minWidth = "92px";
+    valueEl.style.color = "#fff";
+
+    labelEl.append(textEl, inputEl, valueEl);
+    return { labelEl, inputEl, valueEl };
+  }
+
+  function getConfiguredOffsetLevels(config, variantName) {
+    const variantConfig = config?.[variantName];
+    const difficulties = variantConfig?.difficulty;
+    const offsets = variantConfig?.offset;
+
+    if (
+      !Array.isArray(difficulties) ||
+      !Array.isArray(offsets) ||
+      difficulties.length === 0 ||
+      difficulties.length !== offsets.length
+    ) {
+      throw new Error(`offset.config is missing valid ${variantName} difficulty/offset arrays.`);
+    }
+
+    const levels = difficulties
+      .map((difficulty, index) => ({
+        difficulty: Number(difficulty),
+        offset: Number(offsets[index])
+      }))
+      .sort((a, b) => a.difficulty - b.difficulty);
+
+    if (levels.some((level) => !Number.isFinite(level.difficulty) || !Number.isFinite(level.offset))) {
+      throw new Error(`offset.config has non-numeric ${variantName} difficulty/offset values.`);
+    }
+
+    return levels;
+  }
+
+  function getOffsetForDifficulty(levels, difficulty) {
+    if (difficulty <= levels[0].difficulty) {
+      return levels[0].offset;
+    }
+
+    for (let i = 1; i < levels.length; i += 1) {
+      const previous = levels[i - 1];
+      const next = levels[i];
+
+      if (difficulty <= next.difficulty) {
+        const t = (difficulty - previous.difficulty) / (next.difficulty - previous.difficulty);
+        return previous.offset + (next.offset - previous.offset) * t;
+      }
+    }
+
+    return levels[levels.length - 1].offset;
+  }
+
+  function formatOffset(value) {
+    return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.?0+$/, "");
+  }
+
+  function updateDifficultyReadout(valueEl, difficulty, offset) {
+    valueEl.textContent = `${difficulty} (${formatOffset(offset)} px)`;
+  }
+
+  function createLabeledCheckbox({ label, id, checked }) {
+    const labelEl = document.createElement("label");
+    labelEl.style.display = "inline-flex";
+    labelEl.style.alignItems = "center";
+    labelEl.style.gap = "6px";
+
+    const inputEl = document.createElement("input");
+    inputEl.id = id;
+    inputEl.type = "checkbox";
+    inputEl.checked = checked;
+
+    const textEl = document.createElement("span");
+    textEl.textContent = label;
+
+    labelEl.append(inputEl, textEl);
     return { labelEl, inputEl };
+  }
+
+  function createHalfCounterRotationDirections(pointCount) {
+    const directions = Array.from({ length: pointCount }, () => 1);
+    const shuffledIds = d3.shuffle(d3.range(pointCount));
+    const counterRotatingCount = Math.floor(pointCount / 2);
+
+    shuffledIds.slice(0, counterRotatingCount).forEach((id) => {
+      directions[id] = -1;
+    });
+
+    return directions;
   }
 
   function getCurrentElapsedMs(now = performance.now()) {
@@ -80,6 +166,12 @@
       throw new Error("Missing required DOM nodes (#app, #stage, #status).");
     }
 
+    const offsetConfig = await d3.json("./offset.config");
+    const offsetLevels = getConfiguredOffsetLevels(offsetConfig, "main");
+    const minDifficulty = offsetLevels[0].difficulty;
+    const maxDifficulty = offsetLevels[offsetLevels.length - 1].difficulty;
+    amplitudePx = getOffsetForDifficulty(offsetLevels, minDifficulty);
+
     const controlsEl = document.createElement("div");
     controlsEl.style.display = "flex";
     controlsEl.style.flexWrap = "wrap";
@@ -89,18 +181,22 @@
     controlsEl.style.color = "#ddd";
     controlsEl.style.fontSize = "13px";
 
-    const { labelEl: speedLabelEl, inputEl: speedInputEl } = createLabeledNumberInput({
-      label: "Rotating speed (deg/sec)",
-      id: "rotate-speed",
-      value: rotationSpeedDeg,
-      step: 10
+    const {
+      labelEl: difficultyLabelEl,
+      inputEl: difficultyInputEl,
+      valueEl: difficultyValueEl
+    } = createDifficultySlider({
+      id: "main-difficulty",
+      min: minDifficulty,
+      max: maxDifficulty,
+      value: minDifficulty
     });
+    updateDifficultyReadout(difficultyValueEl, minDifficulty, amplitudePx);
 
-    const { labelEl: amplitudeLabelEl, inputEl: amplitudeInputEl } = createLabeledNumberInput({
-      label: "Amplitude (pixel)",
-      id: "rotate-amplitude",
-      value: amplitudePx,
-      step: 0.5
+    const { labelEl: mixedRotationLabelEl, inputEl: mixedRotationInputEl } = createLabeledCheckbox({
+      label: "Half anti-clockwise",
+      id: "mixed-rotation",
+      checked: mixedRotationEnabled
     });
 
     const toggleButtonEl = document.createElement("button");
@@ -114,7 +210,7 @@
     toggleButtonEl.style.color = "#fff";
     toggleButtonEl.style.cursor = "pointer";
 
-    controlsEl.append(speedLabelEl, amplitudeLabelEl, toggleButtonEl);
+    controlsEl.append(difficultyLabelEl, mixedRotationLabelEl, toggleButtonEl);
 
     const stageRowEl = document.createElement("div");
     stageRowEl.style.display = "flex";
@@ -197,6 +293,7 @@
       .attr("cy", (id) => frames[0][id].y);
 
     const phaseOffsets = d3.range(pointCount).map((id) => ((id * 137.50776405003785) * Math.PI) / 180);
+    const rotationDirections = createHalfCounterRotationDirections(pointCount);
 
     const durationSeconds = frameCount / fps;
     if (loop) {
@@ -206,9 +303,9 @@
     }
 
     renderFrame = (elapsedMs) => {
-      const elapsedSeconds = elapsedMs / 1000;
+      const elapsedSeconds = Math.max(0, elapsedMs) / 1000;
       const elapsedFrames = elapsedSeconds * fps;
-      const current = elapsedFrames % frameCount;
+      const current = ((elapsedFrames % frameCount) + frameCount) % frameCount;
       const a = Math.floor(current);
       const b = (a + 1) % frameCount;
       const alpha = current - a;
@@ -231,30 +328,28 @@
           const p0 = frames[a][id];
           const p1 = frames[b][id];
           const baseX = p0.x + (p1.x - p0.x) * alpha;
-          return baseX + amplitudePx * Math.cos(rotationRad + phaseOffsets[id]);
+          const direction = mixedRotationEnabled ? rotationDirections[id] : 1;
+          return baseX + amplitudePx * Math.cos(direction * rotationRad + phaseOffsets[id]);
         })
         .attr("cy", (id) => {
           const p0 = frames[a][id];
           const p1 = frames[b][id];
           const baseY = p0.y + (p1.y - p0.y) * alpha;
-          return baseY + amplitudePx * Math.sin(rotationRad + phaseOffsets[id]);
+          const direction = mixedRotationEnabled ? rotationDirections[id] : 1;
+          return baseY + amplitudePx * Math.sin(direction * rotationRad + phaseOffsets[id]);
         });
     };
 
-    speedInputEl.addEventListener("input", () => {
-      const next = Number(speedInputEl.value);
-      if (Number.isFinite(next)) {
-        rotationSpeedDeg = next;
-        renderFrame(getCurrentElapsedMs());
-      }
+    difficultyInputEl.addEventListener("input", () => {
+      const difficulty = Number(difficultyInputEl.value);
+      amplitudePx = getOffsetForDifficulty(offsetLevels, difficulty);
+      updateDifficultyReadout(difficultyValueEl, difficulty, amplitudePx);
+      renderFrame(getCurrentElapsedMs());
     });
 
-    amplitudeInputEl.addEventListener("input", () => {
-      const next = Number(amplitudeInputEl.value);
-      if (Number.isFinite(next)) {
-        amplitudePx = next;
-        renderFrame(getCurrentElapsedMs());
-      }
+    mixedRotationInputEl.addEventListener("change", () => {
+      mixedRotationEnabled = mixedRotationInputEl.checked;
+      renderFrame(getCurrentElapsedMs());
     });
 
     toggleButtonEl.addEventListener("click", () => {
